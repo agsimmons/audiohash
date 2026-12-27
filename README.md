@@ -1,0 +1,78 @@
+# audiohash
+
+Hashes the decoded audio of lossless files, so you can tell whether two files hold the same audio
+whatever their format, compression level, encoder or tags.
+
+```console
+$ audiohash song.wav song.flac song.m4a
+ah1:xxh3-128:c5c3ef76d871d4968d9f0294f6bb1c51  song.wav
+ah1:xxh3-128:c5c3ef76d871d4968d9f0294f6bb1c51  song.flac
+ah1:xxh3-128:c5c3ef76d871d4968d9f0294f6bb1c51  song.m4a
+```
+
+`-v` also describes each file's audio on standard error. The exit status is nonzero if any file
+could not be hashed.
+
+Build with `cargo build --release`, or install with `cargo install --path .`. It does not use
+ffmpeg or any other system library.
+
+## Supported files
+
+| Format | Bit depths | Channels |
+| --- | --- | --- |
+| WAV, RF64, BW64 | 1–32-bit integer, 32- and 64-bit float | any |
+| FLAC | 4–32-bit | 1–8 (the format's limit) |
+| ALAC in M4A, MP4 or MOV | 16, 20, 24 and 32-bit | 1–8 (the format's limit) |
+
+## What counts as the same audio
+
+Two files have the same hash when they have the same sample rate, channel count, length, and
+sample values in the same channel order.
+
+- **Bit depth is not compared.** Samples are compared as fractions of full scale, so 16-bit audio
+  stored as 24-bit, 32-bit or float hashes the same as the original. Use `-v` to see the depth.
+- **Tags, cover art and speaker layout labels are ignored.**
+- **Nothing is trimmed.** One extra sample of silence is a different hash. MP4 edit lists, which
+  tell a player to skip part of the audio, are not applied.
+
+Damaged or truncated files are errors, never a hash of the readable part. FLAC carries checksums,
+so any damage to its audio is caught. WAV and ALAC don't, so a flipped bit there usually shows up
+as a different hash. A fragmented MP4 cut off exactly between fragments can't be detected.
+
+### Channel order
+
+WAV and FLAC channels are hashed in the order they are stored. ALAC stores channels in an order of
+its own, so they are first put in WAV order:
+
+| Channels | Order |
+| --- | --- |
+| 1–2 | as stored |
+| 3 | L R C |
+| 4 | L R C Cs |
+| 5 | L R C Ls Rs |
+| 6 | L R C LFE Ls Rs |
+| 7 | L R C LFE Ls Rs Cs |
+| 8 | L R C LFE Ls Rs Lc Rc |
+
+This is what ffmpeg does too. ALAC has only these layouts, so ffmpeg changes audio that has a
+different one: it reorders 6.1 with side surrounds, and mixes 7.1 with side surrounds down to 7
+channels. Those hashes differ because the audio does.
+
+## Hash format
+
+A hash reads `ah1:xxh3-128:<32 hex digits>`. `ah1` is the version of the canonical form below, and
+`xxh3-128` is the algorithm. Hashes are comparable only if both match. XXH3 is not a cryptographic
+hash: it detects accidental differences, not deliberate forgery.
+
+The hash is XXH3-128 with seed 0, in its canonical big-endian hex form, over these bytes. All
+numbers are little-endian.
+
+1. The 11 ASCII bytes `audiohash1\n`
+2. Channel count, as a u32
+3. Sample rate in Hz, as a u32
+4. Every sample, interleaved, as an IEEE 754 binary64
+5. Number of samples per channel, as a u64
+
+An integer sample of *n* bits is divided by 2^(*n*−1), giving −1.0 up to just below 1.0. Unsigned
+8-bit WAV samples have 128 subtracted first. This is exact for every supported depth. Float samples
+are used as they are, except that −0.0 becomes 0.0 and NaN is an error.
