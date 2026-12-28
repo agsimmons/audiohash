@@ -1,66 +1,21 @@
-//! ALAC in MP4 (.m4a, .mp4, .mov). Symphonia reads the MP4, and the decoder here does the rest.
+//! ALAC decoder.
 
 use crate::{
     Audio,
     bits::Bits,
     canon::{AudioHasher, interleave},
+    mp4::Track,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{fmt, fs::File, thread};
-use symphonia::core::{
-    codecs::{CodecParameters, audio::well_known::CODEC_ID_ALAC},
-    formats::{FormatOptions, probe::Hint},
-    io::MediaSourceStream,
-    meta::MetadataOptions,
-};
-
-/// The error for an MP4 with another audio codec, most often AAC.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct NotAlac;
-
-impl fmt::Display for NotAlac {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("the audio in this MP4 is not ALAC")
-    }
-}
-
-impl std::error::Error for NotAlac {}
+use std::thread;
 
 /// Decodes on `threads` threads.
-pub fn hash(file: File, threads: usize) -> Result<Audio> {
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut reader = symphonia::default::get_probe()
-        .probe(
-            &Hint::new(),
-            stream,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .context("cannot read MP4")?;
-
-    let mut audio_tracks = reader
-        .tracks()
-        .iter()
-        .filter_map(|t| match &t.codec_params {
-            Some(CodecParameters::Audio(params)) => Some((t, params.clone())),
-            _ => None,
-        });
-    let (track, params) = audio_tracks.next().context("MP4 has no audio track")?;
-    ensure!(
-        audio_tracks.next().is_none(),
-        "MP4 has several audio tracks, so which to hash is unclear"
-    );
-    ensure!(params.codec == CODEC_ID_ALAC, NotAlac);
-    let id = track.id;
-    let expected = track.num_frames;
-
-    let config = Config::parse(&params.extra_data.unwrap_or_default())?;
+pub fn hash(mut track: Track, threads: usize) -> Result<Audio> {
+    let config = Config::parse(&track.config)?;
     let channels = u32::from(config.channels);
     let mut hasher = AudioHasher::new(config.sample_rate, channels)?;
     let mut workers: Vec<_> = (0..threads).map(|_| Worker::new(&config)).collect();
     let mut frames = 0;
-    let mut duration = 0;
     // Packets don't depend on each other, so each worker decodes a run of them. Hashing is quick,
     // and has to be in order, so it happens here in between.
     let mut at_end = false;
@@ -69,15 +24,8 @@ pub fn hash(file: File, threads: usize) -> Result<Audio> {
             worker.packets.clear();
             worker.samples.clear();
             while !at_end && worker.packets.len() < PACKETS_PER_RUN {
-                match reader
-                    .next_packet()
-                    .context("MP4 is damaged or truncated")?
-                {
-                    Some(packet) if packet.track_id == id => {
-                        duration += packet.dur.get();
-                        worker.packets.push(packet.data);
-                    }
-                    Some(_) => {}
+                match track.next_packet()? {
+                    Some(packet) => worker.packets.push(packet),
                     None => at_end = true,
                 }
             }
@@ -96,14 +44,6 @@ pub fn hash(file: File, threads: usize) -> Result<Audio> {
             std::mem::replace(&mut worker.result, Ok(()))
                 .with_context(|| format!("ALAC is damaged after sample {frames}"))?;
         }
-    }
-    // Compare against the packets' stated lengths, not the decoded ones: a valid file can state a
-    // full-length last packet that decodes to fewer samples.
-    if let Some(expected) = expected {
-        ensure!(
-            duration >= expected,
-            "MP4 is truncated: only {frames} samples of audio found"
-        );
     }
     Audio::new(
         hasher,

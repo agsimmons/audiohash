@@ -1,7 +1,7 @@
 mod search;
 
 use anyhow::Result;
-use audiohash::{Audio, NotAlac, hash_file};
+use audiohash::{Audio, WrongCodec, hash_file};
 use clap::Parser;
 use std::{
     collections::BTreeMap,
@@ -37,9 +37,17 @@ struct Args {
 
     /// Hash the .wav, .flac and .m4a files in directories and their subdirectories
     ///
-    /// An .m4a file found this way that isn't ALAC is skipped with a note.
+    /// An .m4a file found this way that isn't ALAC is skipped with a note. With --lossy, AAC and
+    /// .mp3 files are included.
     #[arg(short, long)]
     recursive: bool,
+
+    /// Also accept MP3 files and AAC in .m4a, hashing their audio as it is compressed
+    ///
+    /// These hashes tell whether two files hold the same MP3 or AAC audio, whatever their tags. They
+    /// never match the hash of a lossless file or of another encode.
+    #[arg(long)]
+    lossy: bool,
 
     /// Files to hash, or directories with -r
     #[arg(required = true, value_name = "PATH")]
@@ -63,7 +71,7 @@ fn inputs(args: &Args) -> (Vec<Input>, bool) {
                 found: false,
             });
         } else if args.recursive {
-            let files = search::audio_files(path, |path, e| {
+            let files = search::audio_files(path, args.lossy, |path, e| {
                 eprintln!("audiohash: {}: {e}", path.display());
                 complete = false;
             });
@@ -88,6 +96,7 @@ fn inputs(args: &Args) -> (Vec<Input>, bool) {
 fn hash_files(
     files: &[Input],
     threads: usize,
+    lossy: bool,
     mut report: impl FnMut(&Input, Result<Audio>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     let workers = threads.min(files.len());
@@ -103,7 +112,7 @@ fn hash_files(
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(file) = files.get(i) else { break };
                     // Fails if reporting stopped early.
-                    if tx.send((i, hash_file(&file.path, threads))).is_err() {
+                    if tx.send((i, hash_file(&file.path, threads, lossy))).is_err() {
                         break;
                     }
                 }
@@ -130,7 +139,7 @@ fn main() -> ExitCode {
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get);
     let (inputs, mut success) = inputs(&args);
-    let done = hash_files(&inputs, threads, |input, result| {
+    let done = hash_files(&inputs, threads, args.lossy, |input, result| {
         let path = &input.path;
         match result {
             Ok(audio) => {
@@ -142,11 +151,16 @@ fn main() -> ExitCode {
                 }
             }
             // Lossy files are to be expected in a music library, so they are not a failure there.
-            Err(e) if input.found && e.is::<NotAlac>() => {
+            Err(e) if input.found && e.is::<WrongCodec>() => {
                 eprintln!("audiohash: {}: skipped, because {e:#}", path.display());
             }
             Err(e) => {
-                eprintln!("audiohash: {}: {e:#}", path.display());
+                let hint = if e.is::<WrongCodec>() && !args.lossy {
+                    " (see --lossy)"
+                } else {
+                    ""
+                };
+                eprintln!("audiohash: {}: {e:#}{hint}", path.display());
                 success = false;
             }
         }

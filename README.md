@@ -33,6 +33,29 @@ read, or without any audio files, does. The `._` files that macOS leaves on some
 
 To hash other files, such as ALAC in an `.mp4`, name them directly.
 
+### Lossy files
+
+`--lossy` also accepts MP3 files, and AAC in `.m4a`, `.mp4` and `.mov`. This is experimental, so the
+hashes may still change.
+
+```console
+$ audiohash --lossy song.mp3 song.m4a
+ah1-mp3:xxh3-128:fb13ff113b16d641e47f2ebfc987b471  song.mp3
+ah1-aac:xxh3-128:1113c84ba1558a68b31a2fd11bfea7c1  song.m4a
+```
+
+Decoders are allowed to round lossy audio differently, so there is no exact decoded form to hash.
+What is hashed is the compressed audio. The hash tells whether two files hold the same MP3 or AAC
+audio, whatever their tags, cover art or MP4 variant. It never matches the hash of a lossless file or
+of another encode, and its tag names the codec to make that clear.
+
+- Lossless files hash the same with or without the flag. With `-r`, it includes `.mp3` files, and AAC
+  files are hashed instead of skipped.
+- Truncated files are errors, except for an MP3 cut off exactly between two frames, which can't be
+  told from a shorter one. Other damage usually shows up as a different hash.
+- The delay and padding that players trim for gapless playback are not compared.
+- AAC with a custom channel layout is not supported.
+
 ### Building
 
 Build with `cargo build --release`, or install with `cargo install --path .`. It does not use
@@ -91,6 +114,8 @@ channels. Those hashes differ because the audio does.
 
 ## Hash format
 
+### Lossless audio
+
 A hash reads `ah1:xxh3-128:<32 hex digits>`. `ah1` is the version of the canonical form below, and
 `xxh3-128` is the algorithm. Hashes are comparable only if both match. XXH3 is not a cryptographic
 hash: it detects accidental differences, not deliberate forgery.
@@ -107,3 +132,16 @@ numbers are little-endian.
 An integer sample of *n* bits is divided by 2^(*n*−1), giving −1.0 up to just below 1.0. Unsigned
 8-bit WAV samples have 128 subtracted first. This is exact for every supported depth. Float samples
 are used as they are, except that −0.0 becomes 0.0 and NaN is an error.
+
+### Lossy audio
+
+A hash of compressed audio reads `ah1-mp3:xxh3-128:<32 hex digits>` or `ah1-aac:…`. It is XXH3-128 as
+above, over these bytes:
+
+1. The ASCII bytes `audiohash1-mp3\n` or `audiohash1-aac\n`
+2. For AAC, four u32 from the decoder configuration: the audio object type, the sample rate in Hz, the
+   channel configuration, and the samples per packet (1024 or 960). With SBR, these are the values of
+   the core codec.
+3. Every packet, as its length in bytes in a u32 and then its bytes. For MP3 a packet is a whole
+   frame including its header, leaving out an initial Xing, Info or VBRI frame.
+4. Number of packets, as a u64

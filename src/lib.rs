@@ -1,24 +1,26 @@
-//! Hashes the decoded audio of lossless files.
+//! Hashes the decoded audio of lossless files, and the compressed audio of lossy ones.
 //!
 //! This library has no public API yet. What it exports is only for the `audiohash` program, is
 //! hidden from the documentation, and can change at any time.
 
+mod aac;
 mod alac;
 mod bits;
 mod canon;
 mod flac;
+mod mp3;
+mod mp4;
 mod wav;
 
-#[doc(hidden)]
-pub use alac::NotAlac;
-
-use anyhow::{Context, Result, bail};
-use canon::AudioHasher;
+use anyhow::{Context, Result, bail, ensure};
+use canon::{AudioHasher, PacketHasher};
 use std::{
+    fmt,
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_ALAC};
 
 #[doc(hidden)]
 pub struct Audio {
@@ -38,11 +40,30 @@ impl Audio {
         let description = format!("{codec}, {depth}, {rate} Hz, {channels} ch, {frames} samples");
         Ok(Self { hash, description })
     }
+
+    fn from_packets(hasher: PacketHasher, codec: &str, rate: u32, channels: u32) -> Result<Self> {
+        let (hash, packets) = hasher.finish()?;
+        let description = format!("{codec} (lossy), {rate} Hz, {channels} ch, {packets} packets");
+        Ok(Self { hash, description })
+    }
 }
 
-/// Hashes a file, using up to `threads` threads.
+/// The error for audio that is not damaged, but in a codec that isn't to be hashed.
 #[doc(hidden)]
-pub fn hash_file(path: &Path, threads: usize) -> Result<Audio> {
+#[derive(Debug)]
+pub struct WrongCodec(&'static str);
+
+impl fmt::Display for WrongCodec {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for WrongCodec {}
+
+/// Hashes a file, using up to `threads` threads. Lossy audio is an error unless `lossy` is set.
+#[doc(hidden)]
+pub fn hash_file(path: &Path, threads: usize, lossy: bool) -> Result<Audio> {
     let mut file = File::open(path)?;
     skip_id3(&mut file)?;
     let start = file.stream_position()?;
@@ -62,24 +83,40 @@ pub fn hash_file(path: &Path, threads: usize) -> Result<Audio> {
         }
         [_, _, _, _, b'f', b't', b'y', b'p'] => {
             file.seek(SeekFrom::Start(start))?;
-            alac::hash(file, threads)
+            let track = mp4::Track::open(file)?;
+            match track.codec {
+                CODEC_ID_ALAC => alac::hash(track, threads),
+                CODEC_ID_AAC if lossy => aac::hash(track),
+                CODEC_ID_AAC => bail!(WrongCodec("the audio in this MP4 is AAC, which is lossy")),
+                _ => bail!(WrongCodec("unsupported codec in MP4")),
+            }
+        }
+        // MP3 can have padding before the audio.
+        [0, 0, 0, 0, ..] if lossy => {
+            file.seek(SeekFrom::Start(start))?;
+            mp3::hash(file)
+        }
+        _ if mp3::is_frame(&magic) => {
+            ensure!(lossy, WrongCodec("this is an MP3, which is lossy"));
+            file.seek(SeekFrom::Start(start))?;
+            mp3::hash(file)
         }
         _ => bail!("not a WAV, FLAC or M4A file"),
     }
 }
 
-/// Moves past an ID3v2 tag, which some taggers put in front of FLAC.
+/// Moves past any ID3v2 tags, which are normal in MP3, and which some taggers put in front of FLAC.
 fn skip_id3(file: &mut File) -> Result<()> {
-    let mut header = Vec::new();
-    Read::by_ref(file).take(10).read_to_end(&mut header)?;
-    let end = match header[..] {
-        [b'I', b'D', b'3', _, _, _, a, b, c, d] => {
-            10 + [a, b, c, d]
-                .iter()
-                .fold(0, |n, &x| n << 7 | u64::from(x & 0x7f))
+    let mut start = 0;
+    loop {
+        file.seek(SeekFrom::Start(start))?;
+        let mut header = Vec::new();
+        Read::by_ref(file).take(10).read_to_end(&mut header)?;
+        match mp3::id3v2_len(&header) {
+            Some(len) => start += len as u64,
+            None => break,
         }
-        _ => 0,
-    };
-    file.seek(SeekFrom::Start(end))?;
+    }
+    file.seek(SeekFrom::Start(start))?;
     Ok(())
 }

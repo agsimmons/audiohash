@@ -31,6 +31,10 @@ const EXPECTED: &[(&str, &str)] = &[
 /// Of `long.flac` and `long.m4a`.
 const LONG: &str = "ah1:xxh3-128:a569c2e1db3022140b35cff30eb1eda0";
 
+/// Of the compressed audio, from packets extracted with ffmpeg.
+const MP3: &str = "ah1-mp3:xxh3-128:fb13ff113b16d641e47f2ebfc987b471";
+const AAC: &str = "ah1-aac:xxh3-128:1113c84ba1558a68b31a2fd11bfea7c1";
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -219,4 +223,62 @@ fn ignores_only_real_apple_double_files() {
 
     // So is one that was named directly.
     assert!(!run_in(&dir, &["-r", "._song.flac"]).0);
+}
+
+#[test]
+fn hashes_lossy_audio_only_with_a_flag() {
+    let dir = scratch("lossy");
+    for name in ["joint.mp3", "aac.m4a", "aac_retagged.mp4", "stereo16.flac"] {
+        fs::copy(fixture(name), dir.join(name)).unwrap();
+    }
+    for name in ["joint.mp3", "aac.m4a"] {
+        let (success, stdout, stderr) = run_in(&dir, &[name]);
+        assert!(stderr.contains("lossy"), "{stderr}");
+        assert!(stdout.is_empty() && !success);
+    }
+
+    // An MP4 is only hashed when it is named, and lossless files hash the same as ever.
+    let flac = EXPECTED[0].1;
+    let expected = format!(
+        "{AAC}  ./aac.m4a\n{MP3}  ./joint.mp3\n{flac}  ./stereo16.flac\n{AAC}  aac_retagged.mp4\n"
+    );
+    assert_eq!(
+        run_in(&dir, &["--lossy", "-r", ".", "aac_retagged.mp4"]),
+        (true, expected, String::new())
+    );
+}
+
+#[test]
+fn mp3_tags_and_padding_do_not_matter() {
+    let dir = scratch("mp3_tags");
+    let mp3 = fs::read(fixture("joint.mp3")).unwrap();
+    let id3v2: &[u8] = b"ID3\x04\0\0\0\0\0\x05hello";
+    let id3v2_with_footer: &[u8] = b"ID3\x04\0\x10\0\0\0\x05hello3DI\x04\0\x10\0\0\0\x05";
+    let id3v1 = [&b"TAG"[..], &[b'x'; 125]].concat();
+    let ape: &[u8] = b"APETAGEX\xd0\x07\0\0\x24\0\0\0\x01\0\0\0\0\0\0\xa0\0\0\0\0\0\0\0\0\
+        itemAPETAGEX\xd0\x07\0\0\x24\0\0\0\x01\0\0\0\0\0\0\x80\0\0\0\0\0\0\0\0";
+    for (before, after) in [
+        (id3v2, &id3v1[..]),
+        (id3v2_with_footer, ape),
+        (&[id3v2, id3v2, &[0; 99]].concat(), &[ape, &id3v1].concat()),
+        (&[0; 99], &[0; 99]),
+    ] {
+        fs::write(dir.join("a.mp3"), [before, &mp3, after].concat()).unwrap();
+        assert_eq!(
+            run_in(&dir, &["--lossy", "a.mp3"]),
+            (true, format!("{MP3}  a.mp3\n"), String::new())
+        );
+    }
+
+    // A gap in the audio, junk, and a cut are damage.
+    let middle = mp3.len() / 2;
+    for damaged in [
+        [&mp3[..middle], &[0; 2000], &mp3[middle + 2000..]].concat(),
+        [&mp3, &b"junk"[..]].concat(),
+        mp3[..mp3.len() - 1].to_vec(),
+    ] {
+        fs::write(dir.join("a.mp3"), damaged).unwrap();
+        let (success, stdout, _) = run_in(&dir, &["--lossy", "a.mp3"]);
+        assert!(stdout.is_empty() && !success);
+    }
 }

@@ -84,6 +84,46 @@ impl AudioHasher {
     }
 }
 
+/// Hashes the compressed audio of lossy files, which have no exact decoded form.
+pub struct PacketHasher {
+    codec: &'static str,
+    hash: Xxh3,
+    packets: u64,
+}
+
+impl PacketHasher {
+    /// `codec` goes into the hash and its tag, so that hashes of different kinds can't be confused.
+    pub fn new(codec: &'static str) -> Self {
+        let mut hash = Xxh3::new();
+        hash.update(format!("audiohash1-{codec}\n").as_bytes());
+        Self {
+            codec,
+            hash,
+            packets: 0,
+        }
+    }
+
+    pub fn push_header(&mut self, field: u32) {
+        self.hash.update(&field.to_le_bytes());
+    }
+
+    pub fn push(&mut self, packet: &[u8]) -> Result<()> {
+        self.hash
+            .update(&u32::try_from(packet.len())?.to_le_bytes());
+        self.hash.update(packet);
+        self.packets += 1;
+        Ok(())
+    }
+
+    /// Returns the tagged hash and the number of packets.
+    pub fn finish(mut self) -> Result<(String, u64)> {
+        ensure!(self.packets > 0, "file contains no audio");
+        self.hash.update(&self.packets.to_le_bytes());
+        let (codec, hash) = (self.codec, self.hash.digest128());
+        Ok((format!("ah1-{codec}:xxh3-128:{hash:032x}"), self.packets))
+    }
+}
+
 /// Appends the interleaved samples of channels of equal length to `out`.
 pub fn interleave(channels: &[&[i32]], out: &mut Vec<i32>) {
     let len = channels.first().map_or(0, |c| c.len());

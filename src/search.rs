@@ -7,13 +7,19 @@ use std::{
 };
 
 /// MP4 and MOV files can hold ALAC too, but they are nearly always video.
-const EXTENSIONS: [&str; 3] = ["wav", "flac", "m4a"];
+const LOSSLESS: &[&str] = &["wav", "flac", "m4a"];
+const WITH_LOSSY: &[&str] = &["wav", "flac", "m4a", "mp3"];
 
 /// Finds the audio files in `root` and its subdirectories, sorted by path. Anything that can't be
 /// read is passed to `on_error`, and the search goes on.
 ///
 /// Links to directories are not followed, so there can't be loops, but links to files are.
-pub fn audio_files(root: &Path, mut on_error: impl FnMut(&Path, io::Error)) -> Vec<PathBuf> {
+pub fn audio_files(
+    root: &Path,
+    lossy: bool,
+    mut on_error: impl FnMut(&Path, io::Error),
+) -> Vec<PathBuf> {
+    let extensions = if lossy { WITH_LOSSY } else { LOSSLESS };
     let mut found = Vec::new();
     let mut directories = vec![root.to_owned()];
     while let Some(directory) = directories.pop() {
@@ -34,7 +40,7 @@ pub fn audio_files(root: &Path, mut on_error: impl FnMut(&Path, io::Error)) -> V
             };
             if kind.is_dir() {
                 directories.push(path);
-            } else if has_audio_extension(&path) {
+            } else if has_extension(&path, extensions) {
                 match fs::metadata(&path) {
                     Ok(target) if target.is_file() && !is_apple_double(&path) => found.push(path),
                     Ok(_) => {}
@@ -47,9 +53,9 @@ pub fn audio_files(root: &Path, mut on_error: impl FnMut(&Path, io::Error)) -> V
     found
 }
 
-fn has_audio_extension(path: &Path) -> bool {
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
     path.extension()
-        .is_some_and(|e| EXTENSIONS.iter().any(|known| e.eq_ignore_ascii_case(known)))
+        .is_some_and(|e| extensions.iter().any(|known| e.eq_ignore_ascii_case(known)))
 }
 
 /// Whether this is a file that macOS made to hold another file's metadata, on a drive that can't
