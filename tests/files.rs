@@ -196,3 +196,27 @@ fn reports_problems_found_while_searching() {
     assert!(stderr.contains("bad.flac"), "{stderr}");
     assert!(!success);
 }
+
+#[test]
+fn ignores_only_real_apple_double_files() {
+    let dir = scratch("apple_double");
+    let apple_double = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ";
+    fs::copy(fixture("stereo16.flac"), dir.join("song.flac")).unwrap();
+    fs::write(dir.join("._song.flac"), apple_double).unwrap();
+    // Audio that happens to have such a name
+    fs::copy(fixture("stereo16.flac"), dir.join("._real.flac")).unwrap();
+    let hash = EXPECTED[0].1;
+    let expected = format!("{hash}  ./._real.flac\n{hash}  ./song.flac\n");
+    assert_eq!(run_in(&dir, &["-r", "."]), (true, expected, String::new()));
+
+    // Other files with such a name, and AppleDouble files without one, are errors.
+    fs::write(dir.join("._damaged.flac"), "?").unwrap();
+    fs::write(dir.join("other.flac"), apple_double).unwrap();
+    let (success, stdout, stderr) = run_in(&dir, &["-r", "."]);
+    assert_eq!(stdout.lines().count(), 2);
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+    assert!(!success);
+
+    // So is one that was named directly.
+    assert!(!run_in(&dir, &["-r", "._song.flac"]).0);
+}

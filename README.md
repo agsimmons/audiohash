@@ -29,7 +29,7 @@ $ audiohash -r ~/Music > hashes.txt
 The files are sorted by path, so the output of two runs can be compared with `diff`. Links to
 directories are not followed. An `.m4a` file that holds something other than ALAC, usually AAC, is
 skipped with a note on standard error and doesn't affect the exit status. A directory that can't be
-read, or without any audio files, does.
+read, or without any audio files, does. The `._` files that macOS leaves on some drives are ignored.
 
 To hash other files, such as ALAC in an `.mp4`, name them directly.
 
