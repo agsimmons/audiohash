@@ -3,6 +3,7 @@ name = "audiohash"
 version = "0.1.0"
 edition = "2024"
 description = "Hash the decoded audio of lossless files, independent of container, codec and encoder settings"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 anyhow = "1"

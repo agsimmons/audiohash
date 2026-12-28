@@ -107,3 +107,11 @@ numbers are little-endian.
 An integer sample of *n* bits is divided by 2^(*n*−1), giving −1.0 up to just below 1.0. Unsigned
 8-bit WAV samples have 128 subtracted first. This is exact for every supported depth. Float samples
 are used as they are, except that −0.0 becomes 0.0 and NaN is an error.
+
+## License
+
+Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option.
+
+Programs built from this include [Symphonia](https://github.com/pdeljanov/Symphonia), which is under
+the Mozilla Public License 2.0.
