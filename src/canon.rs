@@ -9,10 +9,13 @@ use xxhash_rust::xxh3::Xxh3;
 pub const TAG: &str = "ah1:xxh3-128";
 const MAGIC: &[u8] = b"audiohash1\n";
 
+/// Samples are converted this many at a time, which fits the L1 cache.
+const CHUNK: usize = 1 << 11;
+
 /// Hashes interleaved samples, fed in WAV channel order.
 pub struct AudioHasher {
     hash: Xxh3,
-    buf: Vec<u8>,
+    buf: Vec<[u8; 8]>,
     channels: u32,
     samples: u64,
 }
@@ -27,43 +30,44 @@ impl AudioHasher {
         hash.update(&sample_rate.to_le_bytes());
         Ok(Self {
             hash,
-            buf: Vec::with_capacity(1 << 16),
+            buf: vec![[0; 8]; CHUNK],
             channels,
             samples: 0,
         })
     }
 
-    /// Adds a signed integer sample with a full scale of `bits` bits.
+    /// Adds signed integer samples with a full scale of `bits` bits.
     ///
-    /// Integers of up to 53 bits convert to f64 exactly, and dividing by a power of two is exact.
-    #[inline]
-    pub fn push_int(&mut self, value: i64, bits: u32) {
+    /// An i32 converts to f64 exactly, and multiplying by a power of two is exact.
+    pub fn push_ints(&mut self, samples: &[i32], bits: u32) {
         debug_assert!((1..=32).contains(&bits));
-        self.push(value as f64 / (1u64 << (bits - 1)) as f64);
+        let scale = 1.0 / (1u64 << (bits - 1)) as f64;
+        self.push(samples, |s| f64::from(s) * scale);
     }
 
-    /// Adds a floating point sample, where full scale is ±1.0.
-    #[inline]
-    pub fn push_float(&mut self, value: f64) -> Result<()> {
-        if value.is_nan() {
+    /// Adds floating point samples, where full scale is ±1.0.
+    pub fn push_floats(&mut self, samples: &[f64]) -> Result<()> {
+        if let Some(i) = samples.iter().position(|s| s.is_nan()) {
             bail!(
                 "sample {} is NaN, which has no defined value to hash",
-                self.samples
+                self.samples + i as u64
             );
         }
         // Adding 0.0 turns -0.0 into 0.0 and leaves every other value alone.
-        self.push(value + 0.0);
+        self.push(samples, |s| s + 0.0);
         Ok(())
     }
 
     #[inline]
-    fn push(&mut self, value: f64) {
-        self.buf.extend_from_slice(&value.to_le_bytes());
-        self.samples += 1;
-        if self.buf.len() >= 1 << 16 {
-            self.hash.update(&self.buf);
-            self.buf.clear();
+    fn push<T: Copy>(&mut self, samples: &[T], convert: impl Fn(T) -> f64) {
+        for chunk in samples.chunks(CHUNK) {
+            let buf = &mut self.buf[..chunk.len()];
+            for (out, &sample) in buf.iter_mut().zip(chunk) {
+                *out = convert(sample).to_le_bytes();
+            }
+            self.hash.update(buf.as_flattened());
         }
+        self.samples += samples.len() as u64;
     }
 
     /// Returns the tagged hash and the number of frames (samples per channel).
@@ -75,9 +79,27 @@ impl AudioHasher {
             "audio ends in the middle of a frame"
         );
         let frames = self.samples / channels;
-        self.hash.update(&self.buf);
         self.hash.update(&frames.to_le_bytes());
         Ok((format!("{TAG}:{:032x}", self.hash.digest128()), frames))
+    }
+}
+
+/// Appends the interleaved samples of channels of equal length to `out`.
+pub fn interleave(channels: &[&[i32]], out: &mut Vec<i32>) {
+    let len = channels.first().map_or(0, |c| c.len());
+    let start = out.len();
+    out.resize(start + len * channels.len(), 0);
+    let out = &mut out[start..];
+    if let [left, right] = channels {
+        for ((out, &l), &r) in out.as_chunks_mut().0.iter_mut().zip(*left).zip(*right) {
+            *out = [l, r];
+        }
+        return;
+    }
+    for (i, channel) in channels.iter().enumerate() {
+        for (out, &sample) in out[i..].iter_mut().step_by(channels.len()).zip(*channel) {
+            *out = sample;
+        }
     }
 }
 
@@ -87,7 +109,7 @@ mod tests {
 
     fn hash(rate: u32, channels: u32, samples: &[f64]) -> String {
         let mut h = AudioHasher::new(rate, channels).unwrap();
-        samples.iter().for_each(|&s| h.push_float(s).unwrap());
+        h.push_floats(samples).unwrap();
         h.finish().unwrap().0
     }
 
@@ -96,9 +118,7 @@ mod tests {
         let expected = hash(48000, 1, &[-1.0, 0.5, 0.0]);
         for bits in [8, 12, 16, 20, 24, 32] {
             let mut h = AudioHasher::new(48000, 1).unwrap();
-            h.push_int(-(1i64 << (bits - 1)), bits);
-            h.push_int(1i64 << (bits - 2), bits);
-            h.push_int(0, bits);
+            h.push_ints(&[i32::MIN >> (32 - bits), 1 << (bits - 2), 0], bits);
             assert_eq!(h.finish().unwrap().0, expected, "{bits} bits");
         }
         assert_eq!(hash(48000, 1, &[-1.0, 0.5, -0.0]), expected);
@@ -108,10 +128,10 @@ mod tests {
     fn one_lsb_at_32_bits_changes_the_hash() {
         let one = |v| {
             let mut h = AudioHasher::new(48000, 1).unwrap();
-            h.push_int(v, 32);
+            h.push_ints(&[v], 32);
             h.finish().unwrap().0
         };
-        assert_ne!(one(i64::from(i32::MAX)), one(i64::from(i32::MAX) - 1));
+        assert_ne!(one(i32::MAX), one(i32::MAX - 1));
     }
 
     #[test]
@@ -127,7 +147,7 @@ mod tests {
         assert!(
             AudioHasher::new(48000, 1)
                 .unwrap()
-                .push_float(f64::NAN)
+                .push_floats(&[f64::NAN])
                 .is_err()
         );
         assert!(AudioHasher::new(48000, 1).unwrap().finish().is_err());

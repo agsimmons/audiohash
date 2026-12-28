@@ -28,6 +28,9 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Of `long.flac` and `long.m4a`.
+const LONG: &str = "ah1:xxh3-128:a569c2e1db3022140b35cff30eb1eda0";
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -66,6 +69,27 @@ fn every_format_gives_the_expected_hash() {
         for extension in ["wav", "flac", "m4a"] {
             let name = format!("{name}.{extension}");
             assert_eq!(hash(&fixture(&name)), *expected, "{name}");
+        }
+    }
+}
+
+/// The files are long enough to be decoded in several rounds, and end partway through one.
+#[test]
+fn the_number_of_threads_does_not_matter() {
+    let files = [fixture("long.flac"), fixture("long.m4a")];
+    for threads in ["1", "2", "3", "4", "8"] {
+        // One file at a time, and then both at once.
+        for files in [&files[..1], &files[1..], &files[..]] {
+            let output = Command::new(env!("CARGO_BIN_EXE_audiohash"))
+                .args(["-j", threads])
+                .args(files)
+                .output()
+                .unwrap();
+            let expected: String = files
+                .iter()
+                .map(|f| format!("{LONG}  {}\n", f.display()))
+                .collect();
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
         }
     }
 }

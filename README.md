@@ -13,6 +13,10 @@ ah1:xxh3-128:c5c3ef76d871d4968d9f0294f6bb1c51  song.m4a
 `-v` also describes each file's audio on standard error. The exit status is nonzero if any file
 could not be hashed.
 
+It uses all CPU cores, by hashing several files at once and, for FLAC and ALAC, by splitting up the
+work on a single file. `-j N` limits it to N threads. `-j 1` can be faster on a hard disk, which is
+slow at reading several files at once. Hashes are printed in the order the files were given.
+
 Build with `cargo build --release`, or install with `cargo install --path .`. It does not use
 ffmpeg or any other system library.
 

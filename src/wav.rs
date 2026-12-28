@@ -126,29 +126,34 @@ fn hash_data(r: impl Read, f: &Format, len: Option<u64>) -> Result<Audio> {
     let mut r = r.take(len.unwrap_or(u64::MAX));
     let mut buf = vec![0; f.width * (1 << 14)];
     let mut total = 0;
+    let (mut ints, mut floats) = (Vec::new(), Vec::new());
     loop {
         let n = read_full(&mut r, &mut buf)?;
         total += n as u64;
-        let samples = buf[..n].chunks_exact(f.width);
+        let samples = &buf[..n];
         ensure!(
-            samples.remainder().is_empty(),
+            n.is_multiple_of(f.width),
             "WAV data ends in the middle of a sample"
         );
-        for s in samples {
-            match (f.float, f.width) {
-                (true, 4) => hasher.push_float(f32::from_le_bytes(s.try_into()?).into())?,
-                (true, _) => hasher.push_float(f64::from_le_bytes(s.try_into()?))?,
-                // Samples of up to 8 bits are unsigned.
-                (false, 1) => hasher.push_int(i64::from(s[0]) - 128, 8),
-                // Wider ones are signed. Depths that don't fill the container are left-justified
-                // in it, so the container's full scale is the right one to use for them too.
-                (false, width) => {
-                    let mut b = [0; 4];
-                    b[4 - width..].copy_from_slice(s);
-                    hasher.push_int(i32::from_le_bytes(b).into(), 32);
-                }
-            }
+        ints.clear();
+        floats.clear();
+        match (f.float, f.width) {
+            (true, 4) => convert(samples, &mut floats, |s| f32::from_le_bytes(s).into()),
+            (true, _) => convert(samples, &mut floats, f64::from_le_bytes),
+            // Samples of up to 8 bits are unsigned.
+            (false, 1) => convert(samples, &mut ints, |[s]| (i32::from(s) - 128) << 24),
+            // Wider ones are signed. Depths that don't fill the container are left-justified in
+            // it, so the container's full scale is the right one to use for them too.
+            (false, 2) => convert(samples, &mut ints, |[a, b]| {
+                i32::from_le_bytes([0, 0, a, b])
+            }),
+            (false, 3) => convert(samples, &mut ints, |[a, b, c]| {
+                i32::from_le_bytes([0, a, b, c])
+            }),
+            (false, _) => convert(samples, &mut ints, i32::from_le_bytes),
         }
+        hasher.push_ints(&ints, 32);
+        hasher.push_floats(&floats)?;
         if n < buf.len() {
             break;
         }
@@ -169,8 +174,13 @@ fn hash_data(r: impl Read, f: &Format, len: Option<u64>) -> Result<Audio> {
     )
 }
 
+/// Converts samples stored in `N` bytes each.
+fn convert<const N: usize, T>(raw: &[u8], out: &mut Vec<T>, f: impl Fn([u8; N]) -> T) {
+    out.extend(raw.as_chunks().0.iter().map(|&s| f(s)));
+}
+
 /// Fills `buf` as far as the input allows.
-fn read_full(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
+pub fn read_full(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
     let mut n = 0;
     while n < buf.len() {
         match r.read(&mut buf[n..]) {

@@ -8,8 +8,8 @@ description = "Hash the decoded audio of lossless files, independent of containe
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 md-5 = "0.10"
-# Only used for ALAC in MP4. See src/flac.rs and src/wav.rs for why those are not Symphonia's.
-symphonia = { version = "0.6.1", default-features = false, features = ["alac", "isomp4"] }
+# Only used to read MP4.
+symphonia = { version = "0.6.1", default-features = false, features = ["isomp4"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [profile.release]
