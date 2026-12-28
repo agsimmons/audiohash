@@ -1,0 +1,41 @@
+# Maintainer: Andrew Simmons
+
+pkgname=audiohash
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Hash the decoded audio of lossless files, independent of container, codec and encoder settings'
+arch=(x86_64 aarch64)
+url='https://github.com/agsimmons/audiohash'
+license=('MIT OR Apache-2.0')
+depends=(glibc libgcc)
+makedepends=(cargo git)
+# From git, because this file is part of the release and so can't hold the checksum of its archive.
+source=("git+$url.git#tag=v$pkgver")
+sha256sums=(SKIP)
+
+prepare() {
+  cd $pkgname
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd $pkgname
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd $pkgname
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen
+}
+
+package() {
+  cd $pkgname
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/$pkgname
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-MIT
+}

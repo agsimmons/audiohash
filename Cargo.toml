@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Hash the decoded audio of lossless files, independent of container, codec and encoder settings"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/agsimmons/audiohash"
 
 [dependencies]
 anyhow = "1"
@@ -16,3 +17,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Used by cargo-dist
+[profile.dist]
+inherits = "release"
