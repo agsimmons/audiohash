@@ -145,3 +145,11 @@ above, over these bytes:
 3. Every packet, as its length in bytes in a u32 and then its bytes. For MP3 a packet is a whole
    frame including its header, leaving out an initial Xing, Info or VBRI frame.
 4. Number of packets, as a u64
+
+## License
+
+Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option.
+
+Programs built from this include [Symphonia](https://github.com/pdeljanov/Symphonia), which is under
+the Mozilla Public License 2.0.
