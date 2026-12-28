@@ -6,13 +6,26 @@ use crate::{
     canon::{AudioHasher, interleave},
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{fs::File, thread};
+use std::{fmt, fs::File, thread};
 use symphonia::core::{
     codecs::{CodecParameters, audio::well_known::CODEC_ID_ALAC},
     formats::{FormatOptions, probe::Hint},
     io::MediaSourceStream,
     meta::MetadataOptions,
 };
+
+/// The error for an MP4 with another audio codec, most often AAC.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct NotAlac;
+
+impl fmt::Display for NotAlac {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("the audio in this MP4 is not ALAC")
+    }
+}
+
+impl std::error::Error for NotAlac {}
 
 /// Decodes on `threads` threads.
 pub fn hash(file: File, threads: usize) -> Result<Audio> {
@@ -38,10 +51,7 @@ pub fn hash(file: File, threads: usize) -> Result<Audio> {
         audio_tracks.next().is_none(),
         "MP4 has several audio tracks, so which to hash is unclear"
     );
-    ensure!(
-        params.codec == CODEC_ID_ALAC,
-        "the audio in this MP4 is not ALAC"
-    );
+    ensure!(params.codec == CODEC_ID_ALAC, NotAlac);
     let id = track.id;
     let expected = track.num_frames;
 

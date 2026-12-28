@@ -9,6 +9,9 @@ mod canon;
 mod flac;
 mod wav;
 
+#[doc(hidden)]
+pub use alac::NotAlac;
+
 use anyhow::{Context, Result, bail};
 use canon::AudioHasher;
 use std::{

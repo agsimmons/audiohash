@@ -1,12 +1,14 @@
+mod search;
+
 use anyhow::Result;
-use audiohash::{Audio, hash_file};
+use audiohash::{Audio, NotAlac, hash_file};
 use clap::Parser;
 use std::{
     collections::BTreeMap,
     io::Write,
     num::NonZeroUsize,
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -33,16 +35,60 @@ struct Args {
     #[arg(short = 'j', long, value_name = "N")]
     threads: Option<NonZeroUsize>,
 
-    #[arg(required = true)]
-    files: Vec<PathBuf>,
+    /// Hash the .wav, .flac and .m4a files in directories and their subdirectories
+    ///
+    /// An .m4a file found this way that isn't ALAC is skipped with a note.
+    #[arg(short, long)]
+    recursive: bool,
+
+    /// Files to hash, or directories with -r
+    #[arg(required = true, value_name = "PATH")]
+    paths: Vec<PathBuf>,
+}
+
+struct Input {
+    path: PathBuf,
+    /// Whether it was found in a directory, not named by the user.
+    found: bool,
+}
+
+/// Works out which files to hash. Returns them and whether everything was found.
+fn inputs(args: &Args) -> (Vec<Input>, bool) {
+    let mut inputs = Vec::new();
+    let mut complete = true;
+    for path in &args.paths {
+        if !path.is_dir() {
+            inputs.push(Input {
+                path: path.clone(),
+                found: false,
+            });
+        } else if args.recursive {
+            let files = search::audio_files(path, |path, e| {
+                eprintln!("audiohash: {}: {e}", path.display());
+                complete = false;
+            });
+            if files.is_empty() {
+                eprintln!("audiohash: {}: no audio files found", path.display());
+                complete = false;
+            }
+            inputs.extend(files.into_iter().map(|path| Input { path, found: true }));
+        } else {
+            eprintln!(
+                "audiohash: {}: is a directory (use -r to search it)",
+                path.display()
+            );
+            complete = false;
+        }
+    }
+    (inputs, complete)
 }
 
 /// Hashes files on up to `threads` threads in total, and passes on the results in order, each as
 /// soon as it and all before it are ready. Stops early if `report` breaks.
 fn hash_files(
-    files: &[PathBuf],
+    files: &[Input],
     threads: usize,
-    mut report: impl FnMut(&Path, Result<Audio>) -> ControlFlow<()>,
+    mut report: impl FnMut(&Input, Result<Audio>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     let workers = threads.min(files.len());
     let next = AtomicUsize::new(0);
@@ -55,9 +101,9 @@ fn hash_files(
             scope.spawn(move || {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = files.get(i) else { break };
+                    let Some(file) = files.get(i) else { break };
                     // Fails if reporting stopped early.
-                    if tx.send((i, hash_file(path, threads))).is_err() {
+                    if tx.send((i, hash_file(&file.path, threads))).is_err() {
                         break;
                     }
                 }
@@ -83,8 +129,9 @@ fn main() -> ExitCode {
         .threads
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get);
-    let mut status = ExitCode::SUCCESS;
-    let done = hash_files(&args.files, threads, |path, result| {
+    let (inputs, mut success) = inputs(&args);
+    let done = hash_files(&inputs, threads, |input, result| {
+        let path = &input.path;
         match result {
             Ok(audio) => {
                 if writeln!(std::io::stdout(), "{}  {}", audio.hash, path.display()).is_err() {
@@ -94,15 +141,20 @@ fn main() -> ExitCode {
                     eprintln!("{}: {}", path.display(), audio.description);
                 }
             }
+            // Lossy files are to be expected in a music library, so they are not a failure there.
+            Err(e) if input.found && e.is::<NotAlac>() => {
+                eprintln!("audiohash: {}: skipped, because {e:#}", path.display());
+            }
             Err(e) => {
                 eprintln!("audiohash: {}: {e:#}", path.display());
-                status = ExitCode::FAILURE;
+                success = false;
             }
         }
         ControlFlow::Continue(())
     });
-    if done.is_break() {
-        return ExitCode::FAILURE;
+    if success && done.is_continue() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
-    status
 }

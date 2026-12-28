@@ -118,3 +118,81 @@ fn refuses_corrupt_flac() {
         d[i] ^= 1;
     });
 }
+
+/// Makes an empty directory for a test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run_in(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_audiohash"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    let text = |b| String::from_utf8(b).unwrap().replace('\\', "/");
+    (
+        output.status.success(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+#[test]
+fn searches_directories_only_with_a_flag() {
+    let dir = scratch("search");
+    fs::create_dir_all(dir.join("music/b/deep")).unwrap();
+    fs::create_dir(dir.join("music/folder.wav")).unwrap();
+    for (from, to) in [
+        ("stereo16.wav", "z.WAV"),
+        ("stereo16.flac", "b/deep/2.flac"),
+        ("stereo16.m4a", "b/1.m4a"),
+        ("stereo16.flac", "a.flac"),
+        ("aac.m4a", "b/lossy.m4a"),
+        ("aac.m4a", "cover.jpg"),
+    ] {
+        fs::copy(fixture(from), dir.join("music").join(to)).unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("..", dir.join("music/b/loop")).unwrap();
+
+    let hash = EXPECTED[0].1;
+    let expected: String = ["a.flac", "b/1.m4a", "b/deep/2.flac", "z.WAV"]
+        .iter()
+        .map(|f| format!("{hash}  music/{f}\n"))
+        .collect();
+    let (success, stdout, stderr) = run_in(&dir, &["-r", "music"]);
+    assert_eq!(stdout, expected);
+    assert!(stderr.contains("music/b/lossy.m4a: skipped"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(success);
+
+    // Without the flag, the directory is an error, but files named next to it are still hashed.
+    let (success, stdout, stderr) = run_in(&dir, &["music", "music/a.flac"]);
+    assert_eq!(stdout, format!("{hash}  music/a.flac\n"));
+    assert!(stderr.contains("use -r"), "{stderr}");
+    assert!(!success);
+
+    // A lossy file that was named directly is an error.
+    let (success, stdout, _) = run_in(&dir, &["-r", "music/b/lossy.m4a"]);
+    assert!(stdout.is_empty() && !success);
+}
+
+#[test]
+fn reports_problems_found_while_searching() {
+    let dir = scratch("problems");
+    fs::create_dir(dir.join("empty")).unwrap();
+    let (success, stdout, stderr) = run_in(&dir, &["-r", "empty"]);
+    assert!(stderr.contains("no audio files found"), "{stderr}");
+    assert!(stdout.is_empty() && !success);
+
+    fs::write(dir.join("bad.flac"), "not audio").unwrap();
+    fs::copy(fixture("stereo16.wav"), dir.join("good.wav")).unwrap();
+    let (success, stdout, stderr) = run_in(&dir, &["-r", "."]);
+    assert_eq!(stdout.lines().count(), 1);
+    assert!(stderr.contains("bad.flac"), "{stderr}");
+    assert!(!success);
+}

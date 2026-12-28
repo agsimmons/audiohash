@@ -17,6 +17,24 @@ It uses all CPU cores, by hashing several files at once and, for FLAC and ALAC, 
 work on a single file. `-j N` limits it to N threads. `-j 1` can be faster on a hard disk, which is
 slow at reading several files at once. Hashes are printed in the order the files were given.
 
+### Directories
+
+`-r` hashes the `.wav`, `.flac` and `.m4a` files in a directory and all its subdirectories. This also
+avoids the shell's limit on the length of a command, which `audiohash **/*.flac` can run into.
+
+```console
+$ audiohash -r ~/Music > hashes.txt
+```
+
+The files are sorted by path, so the output of two runs can be compared with `diff`. Links to
+directories are not followed. An `.m4a` file that holds something other than ALAC, usually AAC, is
+skipped with a note on standard error and doesn't affect the exit status. A directory that can't be
+read, or without any audio files, does.
+
+To hash other files, such as ALAC in an `.mp4`, name them directly.
+
+### Building
+
 Build with `cargo build --release`, or install with `cargo install --path .`. It does not use
 ffmpeg or any other system library.
 
