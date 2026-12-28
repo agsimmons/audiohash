@@ -28,6 +28,15 @@ ffmpeg or any other system library.
 | FLAC | 4–32-bit | 1–8 (the format's limit) |
 | ALAC in M4A, MP4 or MOV | 16, 20, 24 and 32-bit | 1–8 (the format's limit) |
 
+## Platforms
+
+A file has the same hash on every platform. Byte order is always explicit, and the floating-point
+steps are exact, so nothing depends on how a system rounds.
+
+The test suite has passed on Linux on 64-bit x86, 32-bit x86 (with x87 floating point), 32-bit ARM
+and big-endian 64-bit PowerPC. Hashes were also checked for big-endian 32-bit PowerPC and s390x.
+Windows and macOS should work, but are untested. Files over 4 GB work on 32-bit systems too.
+
 ## What counts as the same audio
 
 Two files have the same hash when they have the same sample rate, channel count, length, and
