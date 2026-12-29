@@ -20,3 +20,8 @@ install-updater = false
 # Publish only if the tests pass. plan-jobs would not do: after a failure there, the builds count as
 # skipped, and the release is published without them.
 local-artifacts-jobs = ["./ci"]
+
+# GitHub is often short of ARM Macs, and an Intel one can build for both.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15-intel"
+x86_64-apple-darwin = "macos-15-intel"
